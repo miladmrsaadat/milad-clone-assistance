@@ -1,0 +1,188 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Vazirmatn", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-display: "Vazirmatn", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    color-scheme: dark;
+  }
+
+  body {
+    background-color: #050911;
+    color: #e2e8f0;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Milad Portal Command Center Surface Tokens & Ambient Glow */
+.portal-bg {
+  background-color: #050911;
+  background-image:
+    radial-gradient(ellipse 68% 42% at 50% -6%, rgba(16, 185, 129, 0.13), transparent 70%),
+    radial-gradient(ellipse 46% 38% at 12% 24%, rgba(6, 182, 212, 0.08), transparent 65%),
+    radial-gradient(ellipse 44% 36% at 88% 72%, rgba(245, 158, 11, 0.05), transparent 65%);
+}
+
+.portal-card {
+  background: linear-gradient(180deg, rgba(12, 23, 38, 0.9) 0%, rgba(7, 14, 25, 0.96) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.13);
+  box-shadow: 0 12px 32px -14px rgba(2, 6, 23, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.portal-card-accent {
+  background: linear-gradient(155deg, rgba(11, 31, 41, 0.94) 0%, rgba(6, 15, 26, 0.98) 100%);
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  box-shadow:
+    0 14px 36px -14px rgba(16, 185, 129, 0.22),
+    inset 0 1px 0 rgba(16, 185, 129, 0.14);
+}
+
+.portal-card-gold {
+  background: linear-gradient(155deg, rgba(24, 21, 14, 0.9) 0%, rgba(8, 14, 24, 0.98) 100%);
+  border: 1px solid rgba(245, 158, 11, 0.28);
+  box-shadow:
+    0 12px 30px -14px rgba(245, 158, 11, 0.18),
+    inset 0 1px 0 rgba(251, 191, 36, 0.14);
+}
+
+.portal-subsurface {
+  background: rgba(6, 12, 21, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.11);
+}
+
+/* Seamless dark portrait edge fade — melts studio headshots cleanly into dark cards with zero harsh cuts */
+.portrait-fade-mask {
+  -webkit-mask-image: radial-gradient(circle at 50% 42%, rgba(0, 0, 0, 1) 46%, rgba(0, 0, 0, 0.82) 60%, rgba(0, 0, 0, 0) 86%);
+  mask-image: radial-gradient(circle at 50% 42%, rgba(0, 0, 0, 1) 46%, rgba(0, 0, 0, 0.82) 60%, rgba(0, 0, 0, 0) 86%);
+}
+
+.portrait-bottom-fade {
+  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 52%, rgba(0, 0, 0, 0) 100%);
+  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 52%, rgba(0, 0, 0, 0) 100%);
+}
+
+/* Command hub animated acoustic rings & action glow */
+@keyframes commandPulseRing {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 0.88;
+  }
+}
+
+@keyframes commandSpeakWave {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.85;
+  }
+  50% {
+    transform: scale(1.13);
+    opacity: 0.25;
+  }
+}
+
+.command-pulse-ring {
+  animation: commandPulseRing 3.4s ease-in-out infinite;
+}
+
+.command-speak-wave {
+  animation: commandSpeakWave 1.15s ease-in-out infinite;
+}
+
+/* Official Google Sign-In Material Button styling adapted cleanly */
+.gsi-material-button {
+  -moz-user-select: none;
+  -webkit-user-select: none;
+  -ms-user-select: none;
+  -webkit-appearance: none;
+  background-color: #ffffff;
+  background-image: none;
+  border: 1px solid #dadce0;
+  border-radius: 10px;
+  box-sizing: border-box;
+  color: #1f1f1f;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: "Vazirmatn", "Roboto", arial, sans-serif;
+  font-size: 14px;
+  font-weight: 600;
+  height: 44px;
+  letter-spacing: 0.1px;
+  outline: none;
+  overflow: hidden;
+  padding: 0 18px;
+  position: relative;
+  text-align: center;
+  transition: background-color 0.2s, border-color 0.2s, box-shadow 0.2s, transform 0.15s;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.gsi-material-button:hover:not(:disabled) {
+  box-shadow: 0 4px 16px rgba(16, 185, 129, 0.24);
+  background-color: #f8fafc;
+}
+
+.gsi-material-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+.gsi-material-button .gsi-material-button-content-wrapper {
+  display: flex;
+  align-items: center;
+  flex-direction: row;
+  gap: 10px;
+  height: 100%;
+  justify-content: center;
+  position: relative;
+  width: 100%;
+}
+
+.gsi-material-button .gsi-material-button-icon {
+  height: 20px;
+  width: 20px;
+  min-width: 20px;
+}
+
+/* Custom dark scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #050911;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(16, 185, 129, 0.45);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "پورتال صدای میلاد سعادت — آواساز",
+  "description": "مرکز فرماندهی صوتی، کلون صدای شخصی، مسترینگ استودیویی، تگ‌های هوشمند لحن و اتصال گوگل درایو",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
