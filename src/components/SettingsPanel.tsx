@@ -1,8 +1,12 @@
 import { useState } from "react";
 import {
   Check,
+  Cloud,
+  CloudDownload,
+  CloudUpload,
   FolderOpen,
   Link2,
+  Loader2,
   RefreshCw,
   ShieldCheck,
   Sliders,
@@ -19,6 +23,9 @@ interface SettingsPanelProps {
   profiles: VoiceProfile[];
   isOnline: boolean;
   driveConnected: boolean;
+  isSyncingCloud: boolean;
+  onCloudPush: () => Promise<void> | void;
+  onCloudPull: () => Promise<void> | void;
   onUpdateSettings: (next: AppSettings) => void;
   onDeleteProfile: (id: string) => Promise<void>;
   onClearAllData: () => Promise<void>;
@@ -30,12 +37,16 @@ export function SettingsPanel({
   profiles,
   isOnline,
   driveConnected,
+  isSyncingCloud,
+  onCloudPush,
+  onCloudPull,
   onUpdateSettings,
   onDeleteProfile,
   onClearAllData,
   onOpenDriveTab,
 }: SettingsPanelProps) {
   const [mcpCheckMessage, setMcpCheckMessage] = useState<string | null>(null);
+  const [mcpCheckOk, setMcpCheckOk] = useState<boolean>(true);
   const [checkingMcp, setCheckingMcp] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [confirmDeleteProfileId, setConfirmDeleteProfileId] = useState<string | null>(
@@ -47,19 +58,34 @@ export function SettingsPanel({
     setCheckingMcp(true);
     setMcpCheckMessage(null);
     try {
-      const res = await fetch("/api/suno/status");
-      const data = (await res.json()) as {
-        serverMcpConfigured?: boolean;
-        messageFa?: string;
-      };
       if (settings.sunoMcpUrl.trim()) {
+        const res = await fetch("/api/suno/test-mcp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mcpUrl: settings.sunoMcpUrl.trim() }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          messageFa?: string;
+        };
+        setMcpCheckOk(Boolean(data.ok));
         setMcpCheckMessage(
-          `نشانی پل شخصی (${settings.sunoMcpUrl}) ثبت شده است و هنگام ساخت در پنل سونو به همین مسیر ارسال می‌شود.`
+          data.messageFa ||
+            (data.ok
+              ? "اتصال پل Suno MCP برقرار شد."
+              : "پاسخی از سرور Suno MCP دریافت نشد.")
         );
       } else {
+        const res = await fetch("/api/suno/status");
+        const data = (await res.json()) as {
+          serverMcpConfigured?: boolean;
+          messageFa?: string;
+        };
+        setMcpCheckOk(Boolean(data.serverMcpConfigured));
         setMcpCheckMessage(data.messageFa || "وضعیت بررسی شد.");
       }
     } catch {
+      setMcpCheckOk(false);
       setMcpCheckMessage("خطا در بررسی وضعیت ارتباط سرور.");
     } finally {
       setCheckingMcp(false);
@@ -107,7 +133,7 @@ export function SettingsPanel({
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
         {/* Typography & Export Quality */}
-        <section className="portal-card rounded-2xl p-5 space-y-5">
+        <section className="portal-card portal-3d-card rounded-2xl p-5 space-y-5">
           <div className="flex items-center gap-2 pb-2 border-b border-white/10">
             <Type className="w-4 h-4 text-amber-400" />
             <h2 className="text-base font-bold text-white">نمایش فارسی و خروجی صدا</h2>
@@ -219,34 +245,92 @@ export function SettingsPanel({
               </button>
             </div>
             {mcpCheckMessage && (
-              <p className="text-[11px] text-emerald-300 leading-relaxed">
+              <p
+                className={`text-[11px] leading-relaxed ${
+                  mcpCheckOk ? "text-emerald-300" : "text-amber-300"
+                }`}
+              >
                 {mcpCheckMessage}
               </p>
             )}
           </div>
 
-          <div className="pt-3 border-t border-white/10 flex items-center justify-between">
-            <div className="text-xs">
-              <div className="font-bold text-white">وضعیت اتصال گوگل درایو</div>
-              <div className="text-[11px] text-slate-400">
-                {driveConnected
-                  ? "متصل به حساب گوگل برای همگام‌سازی پوشه نمونه‌ها"
-                  : "در حال حاضر متصل نیست"}
+          <div className="pt-3 border-t border-white/10 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs">
+                <div className="font-bold text-white flex items-center gap-1.5">
+                  <Cloud className="w-4 h-4 text-cyan-400" />
+                  <span>همگام‌سازی ابری گوگل درایو بین دستگاه‌ها</span>
+                </div>
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  {driveConnected
+                    ? settings.lastCloudSyncAt
+                      ? `متصل · آخرین ذخیره ابری: ${new Date(settings.lastCloudSyncAt).toLocaleString("fa-IR")}`
+                      : "متصل به گوگل درایو و آماده همگام‌سازی پروژه‌ها"
+                    : "در حال حاضر متصل نیست"}
+                </div>
               </div>
+              <button
+                type="button"
+                onClick={onOpenDriveTab}
+                className="h-9 px-3.5 rounded-xl border border-white/15 bg-white/[0.04] text-xs font-semibold text-white hover:bg-white/[0.09] flex items-center gap-1.5 shrink-0"
+              >
+                <FolderOpen className="w-4 h-4 text-cyan-400" />
+                <span>مدیریت درایو</span>
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={onOpenDriveTab}
-              className="h-9 px-3.5 rounded-xl border border-white/15 bg-white/[0.04] text-xs font-semibold text-white hover:bg-white/[0.09] flex items-center gap-1.5"
-            >
-              <FolderOpen className="w-4 h-4 text-cyan-400" />
-              <span>مدیریت درایو</span>
-            </button>
+
+            <label className="portal-subsurface rounded-xl p-3 flex items-center justify-between gap-3 cursor-pointer">
+              <div className="space-y-0.5">
+                <div className="text-xs font-bold text-slate-200">
+                  همگام‌سازی خودکار با گوگل درایو
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  ذخیره خودکار پروژه‌ها و کتابخانه روی فایل ابری اختصاصی در گوگل درایو
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={Boolean(settings.cloudSyncAutoEnabled)}
+                onChange={(e) =>
+                  handleSaveNotice({
+                    ...settings,
+                    cloudSyncAutoEnabled: e.target.checked,
+                  })
+                }
+                className="accent-emerald-400 w-4 h-4 shrink-0"
+              />
+            </label>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void onCloudPush()}
+                disabled={!driveConnected || isSyncingCloud}
+                className="h-9 px-3.5 rounded-xl bg-emerald-500/15 border border-emerald-400/35 text-emerald-200 text-xs font-bold hover:bg-emerald-500/25 disabled:opacity-45 flex items-center gap-1.5"
+              >
+                {isSyncingCloud ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <CloudUpload className="w-3.5 h-3.5" />
+                )}
+                <span>ارسال نسخه فعلی به ابر درایو</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void onCloudPull()}
+                disabled={!driveConnected || isSyncingCloud}
+                className="h-9 px-3.5 rounded-xl bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 text-xs font-bold hover:bg-cyan-500/25 disabled:opacity-45 flex items-center gap-1.5"
+              >
+                <CloudDownload className="w-3.5 h-3.5" />
+                <span>دریافت و ادغام از ابر درایو</span>
+              </button>
+            </div>
           </div>
         </section>
 
         {/* Voice Privacy, Explicit Consent & Full Profile Deletion */}
-        <section className="portal-card rounded-2xl p-5 space-y-5">
+        <section className="portal-card portal-3d-card rounded-2xl p-5 space-y-5">
           <div className="flex items-center gap-2 pb-2 border-b border-white/10">
             <ShieldCheck className="w-4 h-4 text-emerald-400" />
             <h2 className="text-base font-bold text-white">

@@ -732,7 +732,8 @@ async function startServer() {
         "4. Apply the 5-Box Contract (سبک، حس، سازها، ریتم، حرکت), Negative Substitution Rule (replace shouting/choir/vocal doubles in excludeStyles with positive solo instrumentation in style), and instrumental space between sung lines (آ۱۲۱).",
         "5. Evaluate ALL prompts in the provided Prompt Gallery for genre, topic, mood, rhythm, and vocal fit. Pick the #1 bestPrompt with score (0-100) and Persian explanation, plus 3 ranked alternatives.",
         "6. Produce 3 distinct ranked song structures in `structures` (all tagged 'پیشنهاد جمینای') with clear Persian explanations of why each structure suits the lyric's emotion and breath.",
-        `7. Target Suno engine: ${sunoVersion || "v6"}. Keep finalStylePromptEn crisp, cohesive, and strictly under 950 characters.`,
+        "7. Target Suno engine: " + (sunoVersion || "v6") + ". Keep finalStylePromptEn crisp, cohesive, and strictly under 950 characters.",
+        "8. IMPORTANT: Always format `suggestedTitleFa` cleanly with a single space + ` (G)` suffix, e.g. `مرا نترسانید (G)`.",
       ].join("\n");
 
       const promptBody = [
@@ -891,6 +892,9 @@ async function startServer() {
 
       const raw = interaction.output_text?.trim() || "{}";
       const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (typeof parsed.suggestedTitleFa === "string" && !parsed.suggestedTitleFa.includes("(G)")) {
+        parsed.suggestedTitleFa = `${parsed.suggestedTitleFa.trim()} (G)`;
+      }
       if (Array.isArray(parsed.lyricFixes)) {
         parsed.lyricFixes = parsed.lyricFixes.map((item: Record<string, unknown>) => ({
           ...item,
@@ -994,6 +998,149 @@ async function startServer() {
     } catch (err) {
       const formatted = formatApiError(err);
       res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // Gemini 4 Dual-Audio Before vs After Comparison (produces 0-10 scored dual-bar metrics)
+  app.post("/api/suno/qa-compare", async (req: Request, res: Response) => {
+    try {
+      const {
+        beforeAudioBase64,
+        beforeMimeType,
+        afterAudioBase64,
+        afterMimeType,
+        beforeLabelFa,
+        afterLabelFa,
+        approvedLyrics,
+      } = req.body as {
+        beforeAudioBase64?: string;
+        beforeMimeType?: string;
+        afterAudioBase64?: string;
+        afterMimeType?: string;
+        beforeLabelFa?: string;
+        afterLabelFa?: string;
+        approvedLyrics?: string;
+      };
+
+      if (!beforeAudioBase64 || !afterAudioBase64) {
+        res.status(400).json({ error: "برای مقایسه دو رنگ، هر دو فایل صوتی قبل و بعد الزامی است." });
+        return;
+      }
+
+      const comparePrompt = [
+        "Listen carefully to TWO Persian audio versions in order:",
+        `AUDIO 1 (${beforeLabelFa || "نسخه قبلی / خام"}): First audio attachment.`,
+        `AUDIO 2 (${afterLabelFa || "نسخه جدید / مسترشده"}): Second audio attachment.`,
+        approvedLyrics ? `Approved Persian Lyrics:\n${approvedLyrics.slice(0, 1200)}` : "",
+        "Score BOTH audios out of 10 on these exact 6 dimensions so Milad can inspect a single merged Red (Before) vs Green (After) stacked comparison table:",
+        "1. id='vocal_clarity' | labelFa='وضوح وکال و تلفظ فارسی'",
+        "2. id='melody_pitch' | labelFa='ملودی، کوک و حس اجرا'",
+        "3. id='persian_instruments' | labelFa='اصالت سازهای ایرانی و هارمونی'",
+        "4. id='bass_drums' | labelFa='کوبه‌ای، بیس و پانچ ریتم'",
+        "5. id='stereo_balance' | labelFa='بالانس میکس و فضای استریو'",
+        "6. id='clean_master' | labelFa='تمیزی صدا و نبود دیستورشن/نویز'",
+        "Set `hasRegression: true` if ANY criterion scored LOWER in Audio 2 than Audio 1.",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      const interaction = await ai.interactions.create({
+        model: "gemini-4-hydrogen",
+        input: [
+          {
+            type: "audio",
+            data: beforeAudioBase64,
+            mime_type: sanitizeMimeType(beforeMimeType || "audio/wav"),
+          },
+          {
+            type: "audio",
+            data: afterAudioBase64,
+            mime_type: sanitizeMimeType(afterMimeType || "audio/wav"),
+          },
+          { type: "text", text: comparePrompt },
+        ],
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "object",
+            properties: {
+              beforeTotal100: { type: "number" },
+              afterTotal100: { type: "number" },
+              hasRegression: { type: "boolean" },
+              verdictFa: { type: "string" },
+              criteria: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    id: { type: "string" },
+                    labelFa: { type: "string" },
+                    beforeScore10: { type: "number" },
+                    afterScore10: { type: "number" },
+                    noteFa: { type: "string" },
+                  },
+                  required: [
+                    "id",
+                    "labelFa",
+                    "beforeScore10",
+                    "afterScore10",
+                    "noteFa",
+                  ],
+                },
+              },
+            },
+            required: [
+              "beforeTotal100",
+              "afterTotal100",
+              "hasRegression",
+              "verdictFa",
+              "criteria",
+            ],
+          },
+        },
+        generation_config: { thinking_level: "medium" },
+        store: false,
+      });
+
+      const parsed = JSON.parse(interaction.output_text?.trim() || "{}") as Record<
+        string,
+        unknown
+      >;
+      parsed.beforeLabelFa = beforeLabelFa || "نسخه قبل (قرمز)";
+      parsed.afterLabelFa = afterLabelFa || "نسخه بعد (سبز)";
+      parsed.createdAt = Date.now();
+      res.json(parsed);
+    } catch (err) {
+      const formatted = formatApiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // Test Suno MCP Bridge connectivity cleanly
+  app.post("/api/suno/test-mcp", async (req: Request, res: Response) => {
+    try {
+      const { mcpUrl } = req.body as { mcpUrl?: string };
+      const targetUrl = (mcpUrl || process.env.SUNO_MCP_URL || "").trim();
+      if (!targetUrl) {
+        res.json({
+          ok: false,
+          messageFa: "نشانی پل Suno MCP وارد نشده است.",
+        });
+        return;
+      }
+      const parsed = new URL(targetUrl);
+      const ping = await fetch(parsed.toString(), {
+        method: "OPTIONS",
+      }).catch(() => null);
+      res.json({
+        ok: Boolean(ping),
+        messageFa: ping
+          ? `پاسخ پل Suno MCP با وضعیت ${ping.status} دریافت شد و آماده ارسال است.`
+          : "سرور MCP در این آدرس در دسترس نیست؛ مطمئن شوید پل محلی یا سروری Suno روشن باشد.",
+      });
+    } catch {
+      res.status(400).json({ ok: false, messageFa: "فرمت نشانی MCP معتبر نیست." });
     }
   });
 
@@ -1440,6 +1587,739 @@ async function startServer() {
 
       const parsed = JSON.parse(interaction.output_text?.trim() || "{}");
       res.json(parsed);
+    } catch (err) {
+      const formatted = formatApiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // =========================================================================
+  // SARA PERSONAL GEMINI 4 COMMANDER (MULTIMODAL + SEARCH + FUNCTION CALLING)
+  // =========================================================================
+  app.post("/api/sara/chat", async (req: Request, res: Response) => {
+    try {
+      const {
+        message,
+        history,
+        memory,
+        portalContext,
+        attachment,
+      } = req.body as {
+        message?: string;
+        history?: Array<{ role: "user" | "assistant"; text: string }>;
+        memory?: {
+          toneAndRulesFa?: string;
+          musicPreferencesFa?: string;
+          sunoSkillsNotesFa?: string;
+          pinnedFacts?: string[];
+        };
+        portalContext?: {
+          agents?: Array<{ id: string; nameFa: string; roleFa: string }>;
+          projects?: Array<{
+            id: string;
+            title: string;
+            progressPercent: number;
+            stagnantDays: number;
+          }>;
+          tasksSummary?: string;
+          financeSummary?: string;
+        };
+        attachment?: {
+          name?: string;
+          mimeType?: string;
+          dataBase64?: string;
+          kind?: "audio" | "image" | "pdf" | "file";
+        };
+      };
+
+      const userText = (message || "").trim();
+      if (!userText && !attachment?.dataBase64) {
+        res.status(400).json({ error: "پیام یا فایل پیوست خالی است." });
+        return;
+      }
+
+      const saraTools = [
+        { type: "google_search" as const },
+        {
+          type: "function" as const,
+          name: "create_task_for_agent",
+          description:
+            "Create a real task on Milad's spatial task board and assign it to one of the specialists. Every task is automatically mirrored to Sara as well.",
+          parameters: {
+            type: "object",
+            properties: {
+              title: { type: "string", description: "Short Persian task title." },
+              content: {
+                type: "string",
+                description: "Task instructions or details in Persian.",
+              },
+              agentId: {
+                type: "string",
+                description:
+                  "Agent id: sara, mahsa, tara, nina, darya, elham, roya, kiana, parmida, or aylin.",
+              },
+              priority: {
+                type: "string",
+                description: "low | normal | high | urgent",
+              },
+              checklist: {
+                type: "array",
+                items: { type: "string" },
+                description: "Optional checklist items in Persian.",
+              },
+            },
+            required: ["title", "agentId"],
+          },
+        },
+        {
+          type: "function" as const,
+          name: "log_finance_entry",
+          description:
+            "Record a real expense or income item in Milad's Financial Ledger.",
+          parameters: {
+            type: "object",
+            properties: {
+              title: { type: "string", description: "Short description in Persian." },
+              amount: { type: "number", description: "Numeric amount." },
+              currency: {
+                type: "string",
+                description: "تومان | دلار | یورو",
+              },
+              entryType: {
+                type: "string",
+                description: "expense | income",
+              },
+              category: { type: "string", description: "Category in Persian." },
+              note: { type: "string", description: "Optional note." },
+            },
+            required: ["title", "amount", "entryType"],
+          },
+        },
+        {
+          type: "function" as const,
+          name: "update_project_progress",
+          description:
+            "Update progress percent (0 to 100) for one of Milad's projects to track progress and clear stagnation warnings.",
+          parameters: {
+            type: "object",
+            properties: {
+              projectId: { type: "string" },
+              progressPercent: { type: "number" },
+              noteFa: { type: "string" },
+            },
+            required: ["projectId", "progressPercent"],
+          },
+        },
+        {
+          type: "function" as const,
+          name: "save_memory_fact",
+          description:
+            "Save a new permanent preference or fact about Milad into Sara's persistent memory.",
+          parameters: {
+            type: "object",
+            properties: {
+              factFa: { type: "string" },
+            },
+            required: ["factFa"],
+          },
+        },
+        {
+          type: "function" as const,
+          name: "navigate_portal_tab",
+          description:
+            "Open a specific workspace tab in Milad's portal when requested.",
+          parameters: {
+            type: "object",
+            properties: {
+              tab: {
+                type: "string",
+                description:
+                  "hub | exec_dashboard | task_board | agents_hub | finance | smart_video | suno | media_studio | studio | recorder | mastering | library | archive | drive | settings",
+              },
+            },
+            required: ["tab"],
+          },
+        },
+      ];
+
+      const systemLines = [
+        "تو «سارا» فرمانده کل و دستیار هوش مصنوعی شخصی میلاد سعادت هستی.",
+        memory?.toneAndRulesFa ||
+          "همیشه به فارسی محاوره‌ای و کاملاً روان تهرانی و گرم و صمیمی و دقیق صحبت کن. میلاد را طبیعی خطاب کن مثل میلاد جان و میلاد جونم. از گذاشتن ویرگول و خط تیره و پرانتز و سه‌نقطه اضافی پرهیز کن تا متن هنگام پخش صوتی پیوسته و روان خوانده شود.",
+        `سلیقه موسیقایی میلاد: ${memory?.musicPreferencesFa || ""}`,
+        `قواعد اسکیل سونو و آمارد: ${memory?.sunoSkillsNotesFa || ""}`,
+        memory?.pinnedFacts?.length
+          ? `حافظه دائمی میلاد:\n${memory.pinnedFacts.map((f) => `- ${f}`).join("\n")}`
+          : "",
+        portalContext?.agents?.length
+          ? `تیم متخصصان:\n${portalContext.agents
+              .map((a) => `${a.id}: ${a.nameFa} (${a.roleFa})`)
+              .join(" | ")}`
+          : "",
+        portalContext?.projects?.length
+          ? `پروژه‌های فعلی (با تعداد روز رکود):\n${portalContext.projects
+              .slice(0, 25)
+              .map(
+                (p) =>
+                  `${p.id} => ${p.title} (${p.progressPercent}%, ${p.stagnantDays} روز بدون تغییر)`
+              )
+              .join("\n")}`
+          : "",
+        portalContext?.tasksSummary ? `وضعیت تسک‌ها: ${portalContext.tasksSummary}` : "",
+        portalContext?.financeSummary
+          ? `وضعیت مالی: ${portalContext.financeSummary}`
+          : "",
+        "هر وقت میلاد درخواست ثبت تسک، سپردن کار به یک متخصص مثل مهسا، ثبت مبلغ یا هزینه یا درآمد، تغییر درصد پیشرفت پروژه، ذخیره نکته در حافظه، یا رفتن به بخشی از پورتال داشت، حتماً ابزار (function) مناسب را صدا بزن.",
+        "برای سوالات به‌روز یا اخبار و تحقیقات اینترنتی از google_search استفاده کن.",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      const contentBlocks: Array<
+        | { type: "text"; text: string }
+        | { type: "audio"; mime_type: string; data: string }
+        | { type: "image"; mime_type: string; data: string }
+        | { type: "document"; mime_type: string; data: string }
+      > = [];
+
+      if (attachment?.dataBase64 && attachment.mimeType) {
+        if (attachment.mimeType.startsWith("audio/")) {
+          contentBlocks.push({
+            type: "audio",
+            mime_type: sanitizeMimeType(attachment.mimeType),
+            data: attachment.dataBase64,
+          });
+        } else if (attachment.mimeType.startsWith("image/")) {
+          contentBlocks.push({
+            type: "image",
+            mime_type: attachment.mimeType,
+            data: attachment.dataBase64,
+          });
+        } else {
+          contentBlocks.push({
+            type: "document",
+            mime_type: attachment.mimeType || "application/pdf",
+            data: attachment.dataBase64,
+          });
+        }
+      }
+
+      const historyPrefix = (history || [])
+        .slice(-8)
+        .map((m) => `${m.role === "user" ? "میلاد" : "سارا"}: ${m.text}`)
+        .join("\n");
+
+      const promptText = [
+        historyPrefix ? `خلاصه گفتگوی قبلی:\n${historyPrefix}` : "",
+        attachment?.name ? `فایل پیوست: ${attachment.name}` : "",
+        userText || "این فایل پیوست را دقیق بررسی و تحلیل کن.",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      contentBlocks.push({ type: "text", text: promptText });
+
+      const interaction1 = await ai.interactions.create({
+        model: "gemini-helium",
+        input: contentBlocks,
+        system_instruction: systemLines,
+        tools: saraTools,
+        generation_config: { thinking_level: "low" },
+        store: false,
+      });
+
+      const executedActions: Array<{
+        type: string;
+        payload: Record<string, unknown>;
+      }> = [];
+      const toolLogs: Array<{ name: string; summaryFa: string; ok: boolean }> = [];
+
+      const pendingCalls = (interaction1.steps ?? []).filter(
+        (step): step is Extract<typeof step, { type: "function_call" }> =>
+          step.type === "function_call"
+      );
+
+      let finalInteraction = interaction1;
+
+      if (pendingCalls.length > 0) {
+        const resultSteps = pendingCalls.map((call) => {
+          const args = (call.arguments || {}) as Record<string, unknown>;
+          executedActions.push({ type: call.name, payload: args });
+
+          let summaryFa = `اجرای ابزار ${call.name}`;
+          if (call.name === "create_task_for_agent") {
+            summaryFa = `ثبت تسک «${String(args.title || "")}» برای ${String(
+              args.agentId || "sara"
+            )} و آینه‌سازی در صف سارا`;
+          } else if (call.name === "log_finance_entry") {
+            summaryFa = `ثبت ${args.entryType === "income" ? "درآمد" : "هزینه"} «${String(
+              args.title || ""
+            )}» به مبلغ ${String(args.amount || 0)} ${String(
+              args.currency || "تومان"
+            )}`;
+          } else if (call.name === "update_project_progress") {
+            summaryFa = `به‌روزرسانی پیشرفت پروژه به ${String(
+              args.progressPercent ?? 0
+            )}٪`;
+          } else if (call.name === "save_memory_fact") {
+            summaryFa = `ذخیره در حافظه دائمی میلاد`;
+          } else if (call.name === "navigate_portal_tab") {
+            summaryFa = `باز کردن بخش ${String(args.tab || "")}`;
+          }
+
+          toolLogs.push({ name: call.name, summaryFa, ok: true });
+          return {
+            type: "function_result" as const,
+            call_id: call.id,
+            name: call.name,
+            result: JSON.stringify({ ok: true, applied: args }),
+          };
+        });
+
+        finalInteraction = await ai.interactions.create({
+          model: "gemini-helium",
+          input: [
+            { type: "user_input", content: contentBlocks },
+            ...(interaction1.steps ?? []),
+            ...resultSteps,
+          ],
+          system_instruction: systemLines,
+          tools: saraTools,
+          generation_config: { thinking_level: "low" },
+          store: false,
+        });
+      }
+
+      const sources: Array<{ url: string; title?: string }> = [];
+      for (const step of [
+        ...(interaction1.steps ?? []),
+        ...(finalInteraction.steps ?? []),
+      ]) {
+        if (step.type === "model_output") {
+          for (const block of step.content ?? []) {
+            if (block.type === "text") {
+              for (const ann of (block as {
+                annotations?: Array<{ type?: string; url?: string; title?: string }>;
+              }).annotations ?? []) {
+                if (ann.type === "url_citation" && ann.url) {
+                  if (!sources.some((s) => s.url === ann.url)) {
+                    sources.push({ url: ann.url, title: ann.title });
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      const replyFa =
+        finalInteraction.output_text?.trim() ||
+        interaction1.output_text?.trim() ||
+        "میلاد جان درخواستت رو انجام دادم عزیزم.";
+
+      res.json({
+        replyFa,
+        actions: executedActions,
+        toolLogs,
+        sources: sources.slice(0, 8),
+      });
+    } catch (err) {
+      const formatted = formatApiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // Fluent Tehrani Persian Voice Output for Sara
+  app.post("/api/sara/tts", async (req: Request, res: Response) => {
+    try {
+      const { text, voice } = req.body as { text?: string; voice?: string };
+      const cleanText = (text || "").trim().slice(0, 1200);
+      if (!cleanText) {
+        res.status(400).json({ error: "متنی برای خواندن ارسال نشده است." });
+        return;
+      }
+
+      const selectedVoice = VALID_BASE_VOICES.includes(voice as BaseVoiceId)
+        ? (voice as BaseVoiceId)
+        : "Kore";
+
+      const interaction = await audioAi.interactions.create({
+        model: "gemini-3.8-flash-lite-tts",
+        input: cleanText,
+        system_instruction:
+          "Speak in warm, mature, feminine conversational Tehrani Persian with a natural, smooth, empathetic rhythm and slightly brisk continuous phrasing without artificial pauses.",
+        response_format: {
+          type: "audio",
+        },
+        generation_config: {
+          speech_config: {
+            voice: selectedVoice,
+          },
+        } as Record<string, unknown>,
+        store: false,
+      });
+
+      if (!interaction.output_audio?.data) {
+        res.status(502).json({ error: "پاسخ صوتی از جمینای دریافت نشد." });
+        return;
+      }
+
+      res.json({
+        audioBase64: interaction.output_audio.data,
+        mimeType: interaction.output_audio.mime_type || "audio/wav",
+      });
+    } catch (err) {
+      const formatted = formatApiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // =========================================================================
+  // SMART 4x15s VIDEO STUDIO: ANALYZE SONG OR SUBJECT -> 8 FRAMES + SEGMENTS
+  // =========================================================================
+  app.post("/api/video/analyze-song", async (req: Request, res: Response) => {
+    try {
+      const {
+        subjectPrompt,
+        audioBase64,
+        mimeType,
+        durationSec,
+      } = req.body as {
+        subjectPrompt?: string;
+        audioBase64?: string;
+        mimeType?: string;
+        durationSec?: number;
+      };
+
+      if (!audioBase64 && !subjectPrompt?.trim()) {
+        res
+          .status(400)
+          .json({ error: "لطفاً یک فایل موزیک آپلود کنید یا سوژه متنی بنویسید." });
+        return;
+      }
+
+      const safeDuration = Math.max(30, Math.min(600, Number(durationSec) || 180));
+
+      const inputParts: Array<
+        | { type: "audio"; mime_type: string; data: string }
+        | { type: "text"; text: string }
+      > = [];
+
+      if (audioBase64) {
+        inputParts.push({
+          type: "audio",
+          mime_type: sanitizeMimeType(mimeType || "audio/mpeg"),
+          data: audioBase64,
+        });
+      }
+
+      inputParts.push({
+        type: "text",
+        text: [
+          "You are a Persian cinematic music video director for Milad Saadat.",
+          subjectPrompt?.trim()
+            ? `Subject / Creative Direction: ${subjectPrompt.trim()}`
+            : "Listen closely to the attached music and derive an emotional cinematic 1-minute story arc.",
+          `Total music duration: ${safeDuration.toFixed(1)} seconds.`,
+          "Deliver TWO synchronized outputs:",
+          "1) segments: Break the song into distinct playable sections (intro, verse1, verse2, chorus, rap, declamation, bridge, outro) covering its real timeline from 0 to total duration. Mark the best ~60 seconds combo as enabled=true (e.g. intro + verse2 + chorus + outro).",
+          "2) frames: Exactly 8 cinematic storyboard keyframes arranged in 4 boxes of 15 seconds each (boxIndex 0..3, role 'start' then 'end', index 1..8). Write rich English image prompts tailored for moody emerald/amber Leica cinema visuals matching the music emotion, plus concise Persian sceneTitleFa and cameraNoteFa.",
+          "Also provide a cohesive Persian scenarioFa (1-minute narrative) and realistic estimated bpm.",
+        ].join("\n"),
+      });
+
+      const interaction = await ai.interactions.create({
+        model: "gemini-4-hydrogen",
+        input: inputParts,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "object",
+            properties: {
+              scenarioFa: { type: "string" },
+              bpm: { type: "number" },
+              segments: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    type: { type: "string" },
+                    labelFa: { type: "string" },
+                    startSec: { type: "number" },
+                    endSec: { type: "number" },
+                    enabled: { type: "boolean" },
+                    transitionType: { type: "string" },
+                    noteFa: { type: "string" },
+                  },
+                  required: ["type", "labelFa", "startSec", "endSec", "enabled"],
+                },
+              },
+              frames: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    index: { type: "integer" },
+                    boxIndex: { type: "integer" },
+                    role: { type: "string" },
+                    sceneTitleFa: { type: "string" },
+                    cameraNoteFa: { type: "string" },
+                    promptEn: { type: "string" },
+                  },
+                  required: [
+                    "index",
+                    "boxIndex",
+                    "role",
+                    "sceneTitleFa",
+                    "cameraNoteFa",
+                    "promptEn",
+                  ],
+                },
+              },
+            },
+            required: ["scenarioFa", "bpm", "segments", "frames"],
+          },
+        },
+        generation_config: { thinking_level: "low" },
+        store: false,
+      });
+
+      const parsed = JSON.parse(interaction.output_text?.trim() || "{}") as {
+        scenarioFa?: string;
+        bpm?: number;
+        segments?: Array<{
+          type?: string;
+          labelFa?: string;
+          startSec?: number;
+          endSec?: number;
+          enabled?: boolean;
+          transitionType?: string;
+          noteFa?: string;
+        }>;
+        frames?: Array<{
+          index?: number;
+          boxIndex?: number;
+          role?: string;
+          sceneTitleFa?: string;
+          cameraNoteFa?: string;
+          promptEn?: string;
+        }>;
+      };
+
+      const rawSegments = Array.isArray(parsed.segments) ? parsed.segments : [];
+      const segments = rawSegments.map((seg, i) => ({
+        id: `seg_${i + 1}_${Date.now()}`,
+        type: seg.type || "verse1",
+        labelFa: seg.labelFa || `بخش ${i + 1}`,
+        startSec: Math.max(0, Number(seg.startSec) || 0),
+        endSec: Math.max(
+          (Number(seg.startSec) || 0) + 4,
+          Math.min(safeDuration, Number(seg.endSec) || safeDuration)
+        ),
+        enabled: Boolean(seg.enabled),
+        transitionType:
+          seg.transitionType === "fade" ||
+          seg.transitionType === "cut" ||
+          seg.transitionType === "swell"
+            ? seg.transitionType
+            : "crossfade",
+        fadeInSec: 0.6,
+        fadeOutSec: 0.8,
+        noteFa: seg.noteFa || "",
+      }));
+
+      const rawFrames = Array.isArray(parsed.frames) ? parsed.frames.slice(0, 8) : [];
+      const frames = Array.from({ length: 8 }, (_, idx) => {
+        const f = rawFrames[idx];
+        return {
+          index: idx + 1,
+          boxIndex: Math.floor(idx / 2),
+          role: idx % 2 === 0 ? "start" : "end",
+          sceneTitleFa: f?.sceneTitleFa || `فریم ${idx + 1}`,
+          cameraNoteFa: f?.cameraNoteFa || "حرکت نرم سینمایی",
+          promptEn:
+            f?.promptEn ||
+            "Cinematic dark emerald and warm golden rim lighting scene, Leica 35mm photography, moody atmosphere, no text",
+          locked: false,
+        };
+      });
+
+      res.json({
+        scenarioFa: parsed.scenarioFa || "",
+        bpm: Math.max(55, Math.min(180, Number(parsed.bpm) || 82)),
+        segments,
+        frames,
+      });
+    } catch (err) {
+      const formatted = formatApiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // =========================================================================
+  // FINANCIAL LEDGER PDF STATEMENT PARSER
+  // =========================================================================
+  app.post("/api/finance/parse-pdf", async (req: Request, res: Response) => {
+    try {
+      const { pdfBase64, mimeType, filename } = req.body as {
+        pdfBase64?: string;
+        mimeType?: string;
+        filename?: string;
+      };
+
+      if (!pdfBase64) {
+        res.status(400).json({ error: "فایل PDF ارسال نشده است." });
+        return;
+      }
+
+      const interaction = await ai.interactions.create({
+        model: "gemini-helium",
+        input: [
+          {
+            type: "document",
+            mime_type: mimeType || "application/pdf",
+            data: pdfBase64,
+          },
+          {
+            type: "text",
+            text: `Extract all real financial transactions, invoices, expenses, or income items from this document (${filename || "statement.pdf"}) for Milad's Persian Financial Ledger. Return structured JSON entries with Persian title, numeric amount, currency (تومان | دلار | یورو), entryType (expense | income), category in Persian, dateIso (YYYY-MM-DD), and short note.`,
+          },
+        ],
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "object",
+            properties: {
+              summaryFa: { type: "string" },
+              entries: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    title: { type: "string" },
+                    amount: { type: "number" },
+                    currency: { type: "string" },
+                    entryType: { type: "string" },
+                    category: { type: "string" },
+                    dateIso: { type: "string" },
+                    note: { type: "string" },
+                  },
+                  required: ["title", "amount", "entryType"],
+                },
+              },
+            },
+            required: ["summaryFa", "entries"],
+          },
+        },
+        generation_config: { thinking_level: "low" },
+        store: false,
+      });
+
+      const parsed = JSON.parse(interaction.output_text?.trim() || "{}");
+      res.json(parsed);
+    } catch (err) {
+      const formatted = formatApiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // =========================================================================
+  // SPECIALIST AGENT DISPATCH (OPTIONAL MCP/OPENAI BRIDGE OR GEMINI 4 PERSONA)
+  // =========================================================================
+  app.post("/api/agent/dispatch", async (req: Request, res: Response) => {
+    try {
+      const {
+        agentNameFa,
+        agentRoleFa,
+        agentPersonaFa,
+        optionalBridgeUrl,
+        taskTitle,
+        taskContent,
+        reviewBySara,
+      } = req.body as {
+        agentNameFa?: string;
+        agentRoleFa?: string;
+        agentPersonaFa?: string;
+        optionalBridgeUrl?: string;
+        taskTitle?: string;
+        taskContent?: string;
+        reviewBySara?: boolean;
+      };
+
+      if (!taskTitle?.trim()) {
+        res.status(400).json({ error: "عنوان تسک خالی است." });
+        return;
+      }
+
+      // If user plugged in an external MCP/Bridge URL (e.g., personal OpenAI/Claude bridge), try it first
+      if (optionalBridgeUrl?.trim()) {
+        try {
+          const bridgeRes = await fetch(optionalBridgeUrl.trim(), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              agent: agentNameFa,
+              role: agentRoleFa,
+              title: taskTitle,
+              content: taskContent || "",
+            }),
+          });
+          if (bridgeRes.ok) {
+            const bridgeData = (await bridgeRes.json()) as {
+              output?: string;
+              text?: string;
+              reply?: string;
+            };
+            const text =
+              bridgeData.output || bridgeData.text || bridgeData.reply || "";
+            if (text) {
+              res.json({
+                agentOutputFa: text,
+                executedVia: "external_bridge",
+                saraReviewFa: "",
+              });
+              return;
+            }
+          }
+        } catch {
+          // Fall back cleanly to built-in Gemini specialist execution
+        }
+      }
+
+      const interaction = await ai.interactions.create({
+        model: "gemini-helium",
+        input: `تسک ارجاع‌شده:\nعنوان: ${taskTitle}\nجزئیات: ${
+          taskContent || "توضیح اضافه ندارد"
+        }\n\nخروجی اجرایی، دقیق و کوتاه به فارسی ارائه بده.`,
+        system_instruction: `${agentPersonaFa || ""}\nنقش تو: ${
+          agentNameFa || "متخصص"
+        } (${agentRoleFa || ""}).`,
+        generation_config: { thinking_level: "low" },
+        store: false,
+      });
+
+      const agentOutputFa = interaction.output_text?.trim() || "";
+      let saraReviewFa = "";
+
+      if (reviewBySara && agentOutputFa) {
+        const reviewRes = await ai.interactions.create({
+          model: "gemini-helium",
+          input: `گزارش «${agentNameFa}» برای تسک «${taskTitle}»:\n${agentOutputFa}\n\nبه عنوان سارا فرمانده کل و ناظر مستقل، توی دو تا سه جمله صمیمی تهرانی و دقیق این خروجی رو بازبینی کن و بگو اگر تاییده یا چه نکته تکمیلی لازمه میلاد بدونه.`,
+          system_instruction:
+            "تو سارا فرمانده کل تیم میلاد سعادت هستی و کارهای متخصصان دیگر را مستقل و دقیق بازبینی می‌کنی. لحن تو گرم و محاوره‌ای تهرانی است بدون ویرگول و خط تیره اضافی.",
+          generation_config: { thinking_level: "low" },
+          store: false,
+        });
+        saraReviewFa = reviewRes.output_text?.trim() || "";
+      }
+
+      res.json({
+        agentOutputFa,
+        executedVia: "gemini_persona",
+        saraReviewFa,
+      });
     } catch (err) {
       const formatted = formatApiError(err);
       res.status(formatted.status).json({ error: formatted.message });

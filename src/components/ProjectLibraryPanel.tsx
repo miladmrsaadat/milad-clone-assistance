@@ -1,6 +1,10 @@
 import { useMemo, useState } from "react";
 import {
+  Archive,
   BookOpen,
+  Cloud,
+  CloudDownload,
+  CloudUpload,
   CopyPlus,
   Download,
   FileAudio,
@@ -9,6 +13,7 @@ import {
   Image as ImageIcon,
   Layers,
   Link2,
+  Loader2,
   Play,
   Plus,
   Search,
@@ -25,12 +30,18 @@ import {
   downloadDataUrl,
   downloadTextFile,
   exportAudioAsFormat,
+  exportUseSunoReleaseZip,
 } from "../utils/audioExport.ts";
 import { WaveformPlayer } from "./WaveformPlayer.tsx";
 
 interface ProjectLibraryPanelProps {
   projects: StudioProject[];
   notebookItems: NotebookMediaItem[];
+  driveConnected: boolean;
+  isSyncingCloud: boolean;
+  lastCloudSyncAt?: number;
+  onCloudPush: () => Promise<void> | void;
+  onCloudPull: () => Promise<void> | void;
   onContinueProject: (project: StudioProject) => void;
   onDuplicateProjectVersion: (project: StudioProject) => Promise<void>;
   onUpdateProject: (project: StudioProject) => Promise<void>;
@@ -58,6 +69,11 @@ const STATUS_LABELS: Record<ProjectStatus, string> = {
 export function ProjectLibraryPanel({
   projects,
   notebookItems,
+  driveConnected,
+  isSyncingCloud,
+  lastCloudSyncAt,
+  onCloudPush,
+  onCloudPull,
   onContinueProject,
   onDuplicateProjectVersion,
   onUpdateProject,
@@ -75,6 +91,7 @@ export function ProjectLibraryPanel({
   const [playingProjectId, setPlayingProjectId] = useState<string | null>(null);
   const [exportMenuProjectId, setExportMenuProjectId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [zipExportingId, setZipExportingId] = useState<string | null>(null);
 
   // Notebook & Gemini Media item creation form
   const [nbTitle, setNbTitle] = useState("");
@@ -169,6 +186,65 @@ export function ProjectLibraryPanel({
         </div>
       </section>
 
+      {/* Google Drive Cross-Device Cloud Sync Bar */}
+      <section className="portal-card portal-3d-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div
+            className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
+              driveConnected
+                ? "bg-emerald-500/15 border-emerald-400/35 text-emerald-300"
+                : "bg-slate-800/70 border-white/10 text-slate-400"
+            }`}
+          >
+            <Cloud className="w-5 h-5" />
+          </div>
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-xs font-bold text-white flex flex-wrap items-center gap-2">
+              <span>همگام‌سازی ابری گوگل درایو بین دستگاه‌ها</span>
+              <span
+                className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border ${
+                  driveConnected
+                    ? "border-emerald-400/30 bg-emerald-500/10 text-emerald-300"
+                    : "border-amber-400/30 bg-amber-500/10 text-amber-300"
+                }`}
+              >
+                {driveConnected ? "درایو متصل است" : "برای همگام‌سازی درایو را متصل کنید"}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400 truncate">
+              {lastCloudSyncAt
+                ? `آخرین همگام‌سازی: ${new Date(lastCloudSyncAt).toLocaleString("fa-IR")}`
+                : "پروژه‌ها، ترانه‌ها و آرشیو نوت‌بوک را روی گوگل درایو ذخیره و روی دستگاه دیگر بازیابی کنید."}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void onCloudPush()}
+            disabled={!driveConnected || isSyncingCloud}
+            className="h-9 px-3.5 rounded-xl bg-emerald-500/15 border border-emerald-400/35 text-emerald-200 text-xs font-bold hover:bg-emerald-500/25 disabled:opacity-45 flex items-center gap-1.5 whitespace-nowrap"
+          >
+            {isSyncingCloud ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <CloudUpload className="w-3.5 h-3.5" />
+            )}
+            <span>ذخیره در ابر درایو</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void onCloudPull()}
+            disabled={!driveConnected || isSyncingCloud}
+            className="h-9 px-3.5 rounded-xl bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 text-xs font-bold hover:bg-cyan-500/25 disabled:opacity-45 flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <CloudDownload className="w-3.5 h-3.5" />
+            <span>بازیابی از ابر درایو</span>
+          </button>
+        </div>
+      </section>
+
       {libraryTab === "projects" && (
         <>
           {/* Filter & Search Bar */}
@@ -249,7 +325,7 @@ export function ProjectLibraryPanel({
                 return (
                   <article
                     key={project.id}
-                    className="portal-card rounded-2xl p-5 flex flex-col justify-between gap-4"
+                    className="portal-card portal-3d-card rounded-2xl p-5 flex flex-col justify-between gap-4"
                   >
                     <div className="flex items-start gap-3.5">
                       {project.coverImageDataUrl ? (
@@ -492,6 +568,37 @@ export function ProjectLibraryPanel({
                               </button>
                             </>
                           )}
+
+                          <button
+                            type="button"
+                            disabled={zipExportingId === project.id}
+                            onClick={async () => {
+                              setZipExportingId(project.id);
+                              try {
+                                await exportUseSunoReleaseZip({
+                                  title: project.title,
+                                  lyrics: project.lyricsApproved || project.lyricsOriginal,
+                                  stylePrompt: project.stylePrompt,
+                                  excludeStyles: project.excludeStyles,
+                                  slidersText: `Model: ${project.sunoVersion} | Weirdness: ${project.weirdness}% | Style Weight: ${project.styleWeight}% | Audio Influence: ${project.audioInfluence}%`,
+                                  audioBase64: playableVersion?.audioBase64,
+                                  mimeType: playableVersion?.mimeType || "audio/wav",
+                                  coverDataUrl: project.coverImageDataUrl,
+                                  srtText: project.srtText,
+                                });
+                              } finally {
+                                setZipExportingId(null);
+                              }
+                            }}
+                            className="h-8 px-2.5 rounded-lg bg-amber-400/20 border border-amber-400/35 text-[11px] font-bold text-amber-200 hover:bg-amber-400/30 disabled:opacity-50 flex items-center gap-1"
+                          >
+                            {zipExportingId === project.id ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Archive className="w-3 h-3" />
+                            )}
+                            <span>پکیج کامل UseSuno (.zip)</span>
+                          </button>
                         </div>
                       )}
                     </div>

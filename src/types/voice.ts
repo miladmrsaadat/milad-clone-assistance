@@ -60,6 +60,11 @@ export interface GeneratedAudioClip {
   durationSec?: number;
   isMastered?: boolean;
   masteringSummary?: string;
+  mediaKind?: "audio" | "video";
+  coverImageDataUrl?: string;
+  coverChoice?: "first" | "last" | "manual";
+  videoBase64?: string;
+  videoMimeType?: string;
 }
 
 export interface AnalyzeVoiceResponse {

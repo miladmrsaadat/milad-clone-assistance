@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Check,
+  Download,
   ImagePlus,
   Loader2,
   Mic,
+  Music2,
+  Scissors,
   ShieldCheck,
   Sparkles,
   Square,
@@ -26,6 +29,10 @@ import type {
   VoiceProfile,
 } from "../types/voice.ts";
 import { base64ToBlob, blobToBase64, formatDuration } from "../utils/audio.ts";
+import {
+  exportAudioAsFormat,
+  renderEditedAudioTimeline,
+} from "../utils/audioExport.ts";
 import { WaveformPlayer } from "./WaveformPlayer.tsx";
 
 interface VoiceRecorderPanelProps {
@@ -63,13 +70,21 @@ export function VoiceRecorderPanel({
   onGoToCommandCenter,
   onGoToStudio,
 }: VoiceRecorderPanelProps) {
+  const [captureMode, setCaptureMode] = useState<"speech" | "singing_ref">("speech");
   const [scriptIndex, setScriptIndex] = useState(0);
   const [isRecording, setIsRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
-  const [autoSendToMastering, setAutoSendToMastering] = useState(true);
+  const [autoSendToMastering, setAutoSendToMastering] = useState(false);
   const [sampleBlob, setSampleBlob] = useState<Blob | null>(null);
   const [sampleMime, setSampleMime] = useState<string>("audio/webm");
   const [sampleFilename, setSampleFilename] = useState<string>("");
+  const [sampleDurationSec, setSampleDurationSec] = useState<number>(0);
+
+  // Clean Vocal Reference Trimmer (15s to 4min clean WAV export)
+  const [trimStartSec, setTrimStartSec] = useState<number>(0);
+  const [trimEndSec, setTrimEndSec] = useState<number>(0);
+  const [isTrimming, setIsTrimming] = useState(false);
+
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -94,12 +109,31 @@ export function VoiceRecorderPanel({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
 
+  const detectDuration = async (blob: Blob) => {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
+      const ctx = new AudioCtx();
+      const decoded = await ctx.decodeAudioData(await blob.arrayBuffer());
+      await ctx.close().catch(() => {});
+      const dur = Math.round(decoded.duration * 10) / 10;
+      setSampleDurationSec(dur);
+      setTrimStartSec(0);
+      setTrimEndSec(dur);
+    } catch {
+      // ignore if browser can't decode live chunk immediately
+    }
+  };
+
   useEffect(() => {
     if (!externalAudio) return;
     setSampleBlob(externalAudio.blob);
     setSampleMime(externalAudio.mimeType);
     setSampleFilename(externalAudio.filename);
     setAnalyzedDraft(null);
+    void detectDuration(externalAudio.blob);
     onExternalAudioConsumed?.();
   }, [externalAudio, onExternalAudioConsumed]);
 
@@ -161,7 +195,7 @@ export function VoiceRecorderPanel({
         const barH = Math.max(4, maxDeviation * (height * 0.88));
         const x = i * (barWidth + 3);
         const y = (height - barH) / 2;
-        ctx.fillStyle = "#10B981";
+        ctx.fillStyle = captureMode === "singing_ref" ? "#FBBF24" : "#10B981";
         ctx.beginPath();
         ctx.roundRect(x, y, barWidth, barH, 2);
         ctx.fill();
@@ -205,18 +239,21 @@ export function VoiceRecorderPanel({
       recorder.onstop = () => {
         const finalMime = recorder.mimeType || mimeCandidate;
         const blob = new Blob(chunksRef.current, { type: finalMime });
-        const recordedName = `ضبط-میلاد-${new Date().toLocaleTimeString("fa-IR").replace(/:/g, "-")}.webm`;
+        const recordedName = `${
+          captureMode === "singing_ref" ? "آواز-رفرنس-میلاد" : "ضبط-میلاد"
+        }-${new Date().toLocaleTimeString("fa-IR").replace(/:/g, "-")}.webm`;
         setSampleBlob(blob);
         setSampleMime(finalMime);
         setSampleFilename(recordedName);
         stopVisualizerAndStream();
+        void detectDuration(blob);
 
         if (autoSendToMastering) {
           onSendToMastering(
             blob,
             finalMime,
             recordedName,
-            "ضبط مستقیم میکروفون"
+            captureMode === "singing_ref" ? "ضبط آواز رفرنس Suno" : "ضبط مستقیم میکروفون"
           );
         }
       };
@@ -237,7 +274,14 @@ export function VoiceRecorderPanel({
       setRecordSeconds(0);
 
       timerRef.current = window.setInterval(() => {
-        setRecordSeconds((prev) => prev + 1);
+        setRecordSeconds((prev) => {
+          const next = prev + 1;
+          // Auto-stop safety at 240s (4 minutes max singing reference)
+          if (next >= 240) {
+            stopRecording();
+          }
+          return next;
+        });
       }, 1000);
 
       requestAnimationFrame(() => drawLiveWaveform(analyser));
@@ -261,19 +305,54 @@ export function VoiceRecorderPanel({
     setErrorMsg(null);
     setAnalyzedDraft(null);
 
-    if (!file.type.startsWith("audio/") && !file.name.match(/\.(mp3|wav|webm|ogg|m4a)$/i)) {
-      setErrorMsg("لطفاً یک فایل صوتی معتبر (WAV, MP3, M4A, WebM, OGG) انتخاب کنید.");
+    if (
+      !file.type.startsWith("audio/") &&
+      !file.name.match(/\.(mp3|wav|webm|ogg|m4a)$/i)
+    ) {
+      setErrorMsg(
+        "لطفاً یک فایل صوتی معتبر (WAV, MP3, M4A, WebM, OGG) انتخاب کنید."
+      );
       return;
     }
 
-    if (file.size > 15 * 1024 * 1024) {
-      setErrorMsg("حجم فایل انتخاب‌شده باید کمتر از ۱۵ مگابایت باشد.");
+    if (file.size > 25 * 1024 * 1024) {
+      setErrorMsg("حجم فایل انتخاب‌شده باید کمتر از ۲۵ مگابایت باشد.");
       return;
     }
 
     setSampleBlob(file);
     setSampleMime(file.type || "audio/mp3");
     setSampleFilename(file.name);
+    void detectDuration(file);
+  };
+
+  const handleTrimCleanReference = async () => {
+    if (!sampleBlob) return;
+    setIsTrimming(true);
+    setErrorMsg(null);
+    try {
+      const rendered = await renderEditedAudioTimeline(sampleBlob, {
+        trimStartSec,
+        trimEndSec: trimEndSec || sampleDurationSec || 15,
+        offsetDelaySec: 0,
+        fadeInSec: 0.08,
+        fadeOutSec: 0.15,
+        insertPauseAtSec: null,
+        pauseDurationSec: 0,
+        gainDb: 0,
+      });
+      setSampleBlob(rendered.blob);
+      setSampleMime("audio/wav");
+      setSampleDurationSec(Math.round(rendered.durationSec * 10) / 10);
+      setTrimStartSec(0);
+      setTrimEndSec(Math.round(rendered.durationSec * 10) / 10);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "خطا در برش تمیز فایل رفرنس WAV."
+      );
+    } finally {
+      setIsTrimming(false);
+    }
   };
 
   const handleAvatarUpload = (file: File | undefined) => {
@@ -311,7 +390,9 @@ export function VoiceRecorderPanel({
       const draft: VoiceProfile = {
         id: crypto.randomUUID ? crypto.randomUUID() : `vp_${Date.now()}`,
         createdAt: Date.now(),
-        name: data.profile.name || "صدای کلون‌شده میلاد",
+        name:
+          data.profile.name ||
+          (captureMode === "singing_ref" ? "رفرنس آواز میلاد" : "صدای کلون‌شده میلاد"),
         baseVoice: data.profile.baseVoice,
         genderEstimate: data.profile.genderEstimate,
         pitch: data.profile.pitch,
@@ -333,7 +414,7 @@ export function VoiceRecorderPanel({
         emotion: "natural",
         avatarDataUrl: draftAvatarUrl || MILAD_PORTRAIT_URL,
         sampleTranscript: data.transcript || undefined,
-        sampleDurationSec: recordSeconds || undefined,
+        sampleDurationSec: sampleDurationSec || recordSeconds || undefined,
       };
 
       setAnalyzedDraft(draft);
@@ -406,19 +487,48 @@ export function VoiceRecorderPanel({
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Right (7 cols): Capture, Auto-Master Option & Voice Cloning */}
-        <section className="lg:col-span-7 portal-card rounded-2xl p-6 space-y-6">
+        {/* Right (7 cols): Capture (Speech + 15s-4min Singing Reference), Clean WAV Trim & Voice Cloning */}
+        <section className="lg:col-span-7 portal-3d-card rounded-2xl p-6 space-y-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1">
               <h1 className="text-xl font-bold text-white">
-                ضبط صدا، مسترینگ خودکار و کلون به مرکز فرماندهی
+                ضبط صدا و آواز رفرنس (۱۵ ثانیه تا ۴ دقیقه) · کلون صدای من
               </h1>
               <p className="text-xs text-slate-400 leading-relaxed">
-                ۵ تا ۲۰ ثانیه صحبت کنید. می‌توانید پس از پایان ضبط، ویس را خودکار به بخش مسترینگ بفرستید تا باد و نویز حذف شود و سپس با چهره خودتان در مرکز فرماندهی کلون کنید.
+                می‌توانید صدای گفتاری برای کلون یا آواز بدون ساز (آکاپلا) برای استفاده به‌عنوان رفرنس حنجره در Suno ضبط کنید، ابتدا و انتها را برش تمیز WAV بزنید و به مسترینگ یا مرکز فرماندهی بفرستید.
               </p>
             </div>
 
-            <label className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[#060D17] border border-emerald-500/25 cursor-pointer select-none shrink-0">
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-[#050A12] border border-white/10 shrink-0">
+              <button
+                type="button"
+                onClick={() => setCaptureMode("speech")}
+                className={`h-8 px-3 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 ${
+                  captureMode === "speech"
+                    ? "bg-emerald-500 text-slate-950"
+                    : "text-slate-300 hover:text-white"
+                }`}
+              >
+                <Mic className="w-3.5 h-3.5" />
+                <span>کلون گفتار (۵–۲۰ث)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCaptureMode("singing_ref")}
+                className={`h-8 px-3 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 ${
+                  captureMode === "singing_ref"
+                    ? "bg-amber-400 text-slate-950"
+                    : "text-slate-300 hover:text-white"
+                }`}
+              >
+                <Music2 className="w-3.5 h-3.5" />
+                <span>رفرنس آواز (۱۵ث تا ۴د)</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[#060D17] border border-emerald-500/25 cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={autoSendToMastering}
@@ -426,38 +536,55 @@ export function VoiceRecorderPanel({
                 className="accent-emerald-400 w-4 h-4 rounded"
               />
               <span className="text-xs font-semibold text-emerald-200">
-                انتقال خودکار به مسترینگ بعد از ضبط
+                انتقال خودکار به مسترینگ بعد از توقف ضبط
               </span>
             </label>
+
+            {captureMode === "singing_ref" && (
+              <span className="text-[11px] text-amber-300 font-semibold">
+                سقف ضبط آواز: تا ۰۴:۰۰ دقیقه (پیشنهاد Suno: ۱۵ تا ۶۰ ثانیه خواندن تمیز)
+              </span>
+            )}
           </div>
 
           {/* Calibration Script Switcher */}
-          <div className="portal-subsurface rounded-xl p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-300">
-                متن پیشنهادی برای خواندن در میکروفون:
-              </span>
-              <div className="flex flex-wrap items-center gap-1 p-0.5 bg-[#040911] border border-white/10 rounded-lg">
-                {CALIBRATION_SCRIPTS.map((item, idx) => (
-                  <button
-                    key={item.title}
-                    type="button"
-                    onClick={() => setScriptIndex(idx)}
-                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                      scriptIndex === idx
-                        ? "bg-emerald-500/20 text-emerald-300"
-                        : "text-slate-400 hover:text-white"
-                    }`}
-                  >
-                    {item.title}
-                  </button>
-                ))}
+          {captureMode === "speech" ? (
+            <div className="portal-subsurface rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-300">
+                  متن پیشنهادی برای خواندن در میکروفون:
+                </span>
+                <div className="flex flex-wrap items-center gap-1 p-0.5 bg-[#040911] border border-white/10 rounded-lg">
+                  {CALIBRATION_SCRIPTS.map((item, idx) => (
+                    <button
+                      key={item.title}
+                      type="button"
+                      onClick={() => setScriptIndex(idx)}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                        scriptIndex === idx
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : "text-slate-400 hover:text-white"
+                      }`}
+                    >
+                      {item.title}
+                    </button>
+                  ))}
+                </div>
               </div>
+              <p className="text-sm text-slate-100 leading-7 font-medium">
+                «{CALIBRATION_SCRIPTS[scriptIndex].text}»
+              </p>
             </div>
-            <p className="text-sm text-slate-100 leading-7 font-medium">
-              «{CALIBRATION_SCRIPTS[scriptIndex].text}»
-            </p>
-          </div>
+          ) : (
+            <div className="portal-subsurface rounded-xl p-4 space-y-1.5 border border-amber-400/25">
+              <div className="text-xs font-bold text-amber-300">
+                راهنمای ضبط رفرنس آواز میلاد برای Suno (Audio Reference):
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                به‌مدت ۱۵ ثانیه تا ۴ دقیقه ملودی یا شعر خود را با لحن واقعی و بدون موزیک پس‌زمینه بخوانید. سپس از ابزار برش تمیز پایین استفاده کنید تا صدای نفس یا سکوت اول و آخر حذف شده و خروجی WAV بدون دیستورشن آماده شود.
+              </p>
+            </div>
+          )}
 
           {/* Recording & Upload Controls */}
           <div className="space-y-4">
@@ -466,10 +593,18 @@ export function VoiceRecorderPanel({
                 <button
                   type="button"
                   onClick={startRecording}
-                  className="h-11 px-5 rounded-xl bg-emerald-500 text-slate-950 text-sm font-extrabold hover:bg-emerald-400 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0"
+                  className={`h-11 px-5 rounded-xl text-slate-950 text-sm font-extrabold transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 ${
+                    captureMode === "singing_ref"
+                      ? "bg-amber-400 hover:bg-amber-300"
+                      : "bg-emerald-500 hover:bg-emerald-400"
+                  }`}
                 >
                   <Mic className="w-4 h-4" />
-                  <span>شروع ضبط صدا</span>
+                  <span>
+                    {captureMode === "singing_ref"
+                      ? "شروع ضبط آواز رفرنس"
+                      : "شروع ضبط صدا"}
+                  </span>
                 </button>
               ) : (
                 <button
@@ -505,7 +640,7 @@ export function VoiceRecorderPanel({
                   dir="ltr"
                 >
                   <span className="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
-                  <span>REC {formatDuration(recordSeconds)}</span>
+                  <span>REC {formatDuration(recordSeconds)} / 04:00</span>
                 </div>
               )}
             </div>
@@ -527,9 +662,56 @@ export function VoiceRecorderPanel({
                   audioSource={sampleBlob}
                   mimeType={sampleMime}
                   title={sampleFilename || "نمونه صدای ثبت‌شده"}
-                  subtitle="آماده تحلیل کلون یا ارسال به مسترینگ تصفیه صدا"
+                  subtitle={`مدت: ${formatDuration(sampleDurationSec)} · آماده برش تمیز WAV، مسترینگ یا کلون`}
                   compact
                 />
+
+                {/* Clean Trim Bar for Vocal Reference */}
+                <div className="portal-subsurface rounded-xl p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-amber-300 flex items-center gap-1.5">
+                      <Scissors className="w-3.5 h-3.5" />
+                      <span>برش تمیز رفرنس آواز/گفتار (WAV)</span>
+                    </span>
+                    <span className="font-mono text-[11px] text-slate-300 tabular-nums" dir="ltr">
+                      {trimStartSec.toFixed(1)}s → {trimEndSec.toFixed(1)}s
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
+                    <div className="flex items-center gap-2 text-[11px]" dir="ltr">
+                      <span className="text-slate-400">شروع:</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={Math.max(0, trimEndSec - 0.5)}
+                        step={0.2}
+                        value={trimStartSec}
+                        onChange={(e) => setTrimStartSec(Number(e.target.value) || 0)}
+                        className="w-full h-8 px-2 rounded-lg bg-[#040911] border border-white/10 text-emerald-300 font-mono"
+                      />
+                    </div>
+                    <div className="flex items-center gap-2 text-[11px]" dir="ltr">
+                      <span className="text-slate-400">پایان:</span>
+                      <input
+                        type="number"
+                        min={trimStartSec + 0.5}
+                        max={sampleDurationSec || 240}
+                        step={0.2}
+                        value={trimEndSec}
+                        onChange={(e) => setTrimEndSec(Number(e.target.value) || 0)}
+                        className="w-full h-8 px-2 rounded-lg bg-[#040911] border border-white/10 text-cyan-300 font-mono"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleTrimCleanReference()}
+                      disabled={isTrimming}
+                      className="h-8 px-3 rounded-lg bg-amber-400/20 border border-amber-400/40 text-amber-200 text-xs font-bold hover:bg-amber-400/30 disabled:opacity-50"
+                    >
+                      {isTrimming ? "در حال برش..." : "اعمال برش تمیز WAV"}
+                    </button>
+                  </div>
+                </div>
 
                 <label className="portal-subsurface rounded-xl p-3 flex items-start gap-2.5 cursor-pointer">
                   <input
@@ -546,7 +728,7 @@ export function VoiceRecorderPanel({
                   </span>
                 </label>
 
-                <div className="flex flex-wrap items-center gap-2.5">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={analyzeVoiceSample}
@@ -579,7 +761,24 @@ export function VoiceRecorderPanel({
                     className="h-11 px-4 rounded-xl border border-cyan-400/35 bg-cyan-500/15 text-cyan-200 text-xs font-bold hover:bg-cyan-500/25 transition-colors flex items-center gap-2 whitespace-nowrap"
                   >
                     <Wind className="w-4 h-4" />
-                    <span>مسترینگ و حذف نویز باد/ماشین</span>
+                    <span>مسترینگ و حذف نویز</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const b64 = await blobToBase64(sampleBlob);
+                      await exportAudioAsFormat(
+                        b64,
+                        sampleMime,
+                        "mp3",
+                        sampleFilename.replace(/\.[^.]+$/, "") || "milad-voice"
+                      );
+                    }}
+                    className="h-11 px-3.5 rounded-xl border border-white/15 bg-white/[0.05] text-slate-200 text-xs font-semibold hover:bg-white/[0.1] flex items-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5 text-emerald-300" />
+                    <span>دانلود MP3</span>
                   </button>
                 </div>
               </div>
@@ -739,7 +938,7 @@ export function VoiceRecorderPanel({
           )}
 
           {/* Saved Profiles List */}
-          <div className="portal-card rounded-2xl p-6 space-y-4">
+          <div className="portal-3d-card rounded-2xl p-6 space-y-4">
             <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/10">
               <h2 className="text-base font-bold text-white">
                 صداهای کلون‌شده در مرکز فرماندهی

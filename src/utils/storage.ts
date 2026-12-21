@@ -1,21 +1,39 @@
 import type { GeneratedAudioClip, VoiceProfile } from "../types/voice.ts";
 import type {
+  AgentProfile,
   AppSettings,
+  FinanceEntry,
   NotebookMediaItem,
+  SaraChatMessage,
+  SaraMemoryProfile,
+  SmartVideoProject,
   StudioProject,
+  TaskBoardCard,
 } from "../types/project.ts";
+import { DEFAULT_AGENTS_ROSTER, DEFAULT_SARA_MEMORY } from "../data/agents.ts";
 
 const DB_NAME = "avasaz_studio_db";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_PROFILES = "profiles";
 const STORE_CLIPS = "clips";
 const STORE_PROJECTS = "projects";
 const STORE_NOTEBOOK = "notebook_assets";
+const STORE_AGENTS = "agents_meta";
+const STORE_TASKS = "task_cards";
+const STORE_FINANCE = "finance_entries";
+const STORE_SMART_VIDEOS = "smart_videos";
+const STORE_SARA_MESSAGES = "sara_messages";
 
 const LS_PROFILES_KEY = "avasaz_profiles_fallback_v1";
 const LS_PROJECTS_KEY = "avasaz_projects_fallback_v1";
 const LS_NOTEBOOK_KEY = "avasaz_notebook_fallback_v1";
 const LS_SETTINGS_KEY = "avasaz_settings_v1";
+const LS_SARA_MEMORY_KEY = "avasaz_sara_memory_v1";
+const LS_AGENTS_KEY = "avasaz_agents_v1";
+const LS_TASKS_KEY = "avasaz_tasks_v1";
+const LS_FINANCE_KEY = "avasaz_finance_v1";
+const LS_SMART_VIDEOS_KEY = "avasaz_smart_videos_v1";
+const LS_SARA_MESSAGES_KEY = "avasaz_sara_messages_v1";
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   persianFontScale: "standard",
@@ -36,17 +54,21 @@ function openDb(): Promise<IDBDatabase> {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
-      if (!db.objectStoreNames.contains(STORE_PROFILES)) {
-        db.createObjectStore(STORE_PROFILES, { keyPath: "id" });
-      }
-      if (!db.objectStoreNames.contains(STORE_CLIPS)) {
-        db.createObjectStore(STORE_CLIPS, { keyPath: "id" });
-      }
-      if (!db.objectStoreNames.contains(STORE_PROJECTS)) {
-        db.createObjectStore(STORE_PROJECTS, { keyPath: "id" });
-      }
-      if (!db.objectStoreNames.contains(STORE_NOTEBOOK)) {
-        db.createObjectStore(STORE_NOTEBOOK, { keyPath: "id" });
+      const stores = [
+        STORE_PROFILES,
+        STORE_CLIPS,
+        STORE_PROJECTS,
+        STORE_NOTEBOOK,
+        STORE_AGENTS,
+        STORE_TASKS,
+        STORE_FINANCE,
+        STORE_SMART_VIDEOS,
+        STORE_SARA_MESSAGES,
+      ];
+      for (const name of stores) {
+        if (!db.objectStoreNames.contains(name)) {
+          db.createObjectStore(name, { keyPath: "id" });
+        }
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -55,217 +77,197 @@ function openDb(): Promise<IDBDatabase> {
   });
 }
 
-export async function loadProfiles(): Promise<VoiceProfile[]> {
+async function idbGetAll<T>(storeName: string, lsFallbackKey?: string): Promise<T[]> {
   try {
     const db = await openDb();
     return await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_PROFILES, "readonly");
-      const store = tx.objectStore(STORE_PROFILES);
-      const req = store.getAll();
-      req.onsuccess = () => {
-        const list = (req.result as VoiceProfile[]) || [];
-        resolve(list.sort((a, b) => b.createdAt - a.createdAt));
-      };
+      const tx = db.transaction(storeName, "readonly");
+      const req = tx.objectStore(storeName).getAll();
+      req.onsuccess = () => resolve((req.result as T[]) || []);
       req.onerror = () => reject(req.error);
     });
   } catch {
+    if (!lsFallbackKey) return [];
     try {
-      const raw = localStorage.getItem(LS_PROFILES_KEY);
-      return raw ? (JSON.parse(raw) as VoiceProfile[]) : [];
+      const raw = localStorage.getItem(lsFallbackKey);
+      return raw ? (JSON.parse(raw) as T[]) : [];
     } catch {
       return [];
     }
   }
 }
 
-export async function saveProfile(profile: VoiceProfile): Promise<void> {
+async function idbPut<T extends { id: string }>(
+  storeName: string,
+  item: T,
+  lsFallbackKey?: string
+): Promise<void> {
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_PROFILES, "readwrite");
-      tx.objectStore(STORE_PROFILES).put(profile);
+      const tx = db.transaction(storeName, "readwrite");
+      tx.objectStore(storeName).put(item);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
   } catch {
-    const current = await loadProfiles();
-    const next = [profile, ...current.filter((p) => p.id !== profile.id)];
-    localStorage.setItem(LS_PROFILES_KEY, JSON.stringify(next));
+    if (!lsFallbackKey) return;
+    try {
+      const current = await idbGetAll<T>(storeName, lsFallbackKey);
+      const next = [item, ...current.filter((p) => p.id !== item.id)];
+      localStorage.setItem(lsFallbackKey, JSON.stringify(next));
+    } catch {
+      // Ignore quota issues
+    }
   }
 }
 
-export async function removeProfile(id: string): Promise<void> {
+async function idbDelete<T extends { id: string }>(
+  storeName: string,
+  id: string,
+  lsFallbackKey?: string
+): Promise<void> {
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_PROFILES, "readwrite");
-      tx.objectStore(STORE_PROFILES).delete(id);
+      const tx = db.transaction(storeName, "readwrite");
+      tx.objectStore(storeName).delete(id);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
   } catch {
-    const current = await loadProfiles();
-    localStorage.setItem(
-      LS_PROFILES_KEY,
-      JSON.stringify(current.filter((p) => p.id !== id))
-    );
+    if (!lsFallbackKey) return;
+    try {
+      const current = await idbGetAll<T>(storeName, lsFallbackKey);
+      localStorage.setItem(
+        lsFallbackKey,
+        JSON.stringify(current.filter((p) => p.id !== id))
+      );
+    } catch {
+      // Ignore
+    }
   }
 }
+
+export async function loadProfiles(): Promise<VoiceProfile[]> {
+  const list = await idbGetAll<VoiceProfile>(STORE_PROFILES, LS_PROFILES_KEY);
+  return list.sort((a, b) => b.createdAt - a.createdAt);
+}
+export const saveProfile = (profile: VoiceProfile) =>
+  idbPut(STORE_PROFILES, profile, LS_PROFILES_KEY);
+export const removeProfile = (id: string) =>
+  idbDelete<VoiceProfile>(STORE_PROFILES, id, LS_PROFILES_KEY);
 
 export async function loadClips(): Promise<GeneratedAudioClip[]> {
-  try {
-    const db = await openDb();
-    return await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_CLIPS, "readonly");
-      const req = tx.objectStore(STORE_CLIPS).getAll();
-      req.onsuccess = () => {
-        const list = (req.result as GeneratedAudioClip[]) || [];
-        resolve(list.sort((a, b) => b.createdAt - a.createdAt));
-      };
-      req.onerror = () => reject(req.error);
-    });
-  } catch {
-    return [];
-  }
+  const list = await idbGetAll<GeneratedAudioClip>(STORE_CLIPS);
+  return list.sort((a, b) => b.createdAt - a.createdAt);
 }
-
-export async function saveClip(clip: GeneratedAudioClip): Promise<void> {
-  try {
-    const db = await openDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_CLIPS, "readwrite");
-      tx.objectStore(STORE_CLIPS).put(clip);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } catch {
-    // Skip persistent clip storage if IndexedDB is blocked
-  }
-}
-
-export async function removeClip(id: string): Promise<void> {
-  try {
-    const db = await openDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_CLIPS, "readwrite");
-      tx.objectStore(STORE_CLIPS).delete(id);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } catch {
-    // Ignore
-  }
-}
+export const saveClip = (clip: GeneratedAudioClip) => idbPut(STORE_CLIPS, clip);
+export const removeClip = (id: string) => idbDelete<GeneratedAudioClip>(STORE_CLIPS, id);
 
 export async function loadProjects(): Promise<StudioProject[]> {
-  try {
-    const db = await openDb();
-    return await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_PROJECTS, "readonly");
-      const req = tx.objectStore(STORE_PROJECTS).getAll();
-      req.onsuccess = () => {
-        const list = (req.result as StudioProject[]) || [];
-        resolve(list.sort((a, b) => b.updatedAt - a.updatedAt));
-      };
-      req.onerror = () => reject(req.error);
-    });
-  } catch {
-    try {
-      const raw = localStorage.getItem(LS_PROJECTS_KEY);
-      return raw ? (JSON.parse(raw) as StudioProject[]) : [];
-    } catch {
-      return [];
-    }
-  }
+  const list = await idbGetAll<StudioProject>(STORE_PROJECTS, LS_PROJECTS_KEY);
+  return list.sort((a, b) => b.updatedAt - a.updatedAt);
 }
-
-export async function saveProject(project: StudioProject): Promise<void> {
-  try {
-    const db = await openDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_PROJECTS, "readwrite");
-      tx.objectStore(STORE_PROJECTS).put(project);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } catch {
-    const current = await loadProjects();
-    const next = [project, ...current.filter((p) => p.id !== project.id)];
-    localStorage.setItem(LS_PROJECTS_KEY, JSON.stringify(next));
-  }
-}
-
-export async function removeProject(id: string): Promise<void> {
-  try {
-    const db = await openDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_PROJECTS, "readwrite");
-      tx.objectStore(STORE_PROJECTS).delete(id);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } catch {
-    const current = await loadProjects();
-    localStorage.setItem(
-      LS_PROJECTS_KEY,
-      JSON.stringify(current.filter((p) => p.id !== id))
-    );
-  }
-}
+export const saveProject = (project: StudioProject) =>
+  idbPut(STORE_PROJECTS, project, LS_PROJECTS_KEY);
+export const removeProject = (id: string) =>
+  idbDelete<StudioProject>(STORE_PROJECTS, id, LS_PROJECTS_KEY);
 
 export async function loadNotebookItems(): Promise<NotebookMediaItem[]> {
-  try {
-    const db = await openDb();
-    return await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NOTEBOOK, "readonly");
-      const req = tx.objectStore(STORE_NOTEBOOK).getAll();
-      req.onsuccess = () => {
-        const list = (req.result as NotebookMediaItem[]) || [];
-        resolve(list.sort((a, b) => b.createdAt - a.createdAt));
-      };
-      req.onerror = () => reject(req.error);
-    });
-  } catch {
-    try {
-      const raw = localStorage.getItem(LS_NOTEBOOK_KEY);
-      return raw ? (JSON.parse(raw) as NotebookMediaItem[]) : [];
-    } catch {
-      return [];
-    }
-  }
+  const list = await idbGetAll<NotebookMediaItem>(STORE_NOTEBOOK, LS_NOTEBOOK_KEY);
+  return list.sort((a, b) => b.createdAt - a.createdAt);
 }
+export const saveNotebookItem = (item: NotebookMediaItem) =>
+  idbPut(STORE_NOTEBOOK, item, LS_NOTEBOOK_KEY);
+export const removeNotebookItem = (id: string) =>
+  idbDelete<NotebookMediaItem>(STORE_NOTEBOOK, id, LS_NOTEBOOK_KEY);
 
-export async function saveNotebookItem(item: NotebookMediaItem): Promise<void> {
+export async function loadAgents(): Promise<AgentProfile[]> {
+  const stored = await idbGetAll<AgentProfile>(STORE_AGENTS, LS_AGENTS_KEY);
+  if (stored.length === 0) return DEFAULT_AGENTS_ROSTER;
+  // Merge saved overrides (custom avatars, bridge URLs) over default roster so new fields always exist
+  const map = new Map(stored.map((a) => [a.id, a]));
+  return DEFAULT_AGENTS_ROSTER.map((def) => {
+    const ov = map.get(def.id);
+    if (!ov) return def;
+    return {
+      ...def,
+      avatarUrl: ov.avatarUrl || def.avatarUrl,
+      optionalBridgeUrl: ov.optionalBridgeUrl ?? def.optionalBridgeUrl,
+      systemPersonaFa: ov.systemPersonaFa || def.systemPersonaFa,
+    };
+  });
+}
+export const saveAgent = (agent: AgentProfile) =>
+  idbPut(STORE_AGENTS, agent, LS_AGENTS_KEY);
+
+export async function loadTaskCards(): Promise<TaskBoardCard[]> {
+  const list = await idbGetAll<TaskBoardCard>(STORE_TASKS, LS_TASKS_KEY);
+  return list.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+export const saveTaskCard = (card: TaskBoardCard) =>
+  idbPut(STORE_TASKS, card, LS_TASKS_KEY);
+export const removeTaskCard = (id: string) =>
+  idbDelete<TaskBoardCard>(STORE_TASKS, id, LS_TASKS_KEY);
+
+export async function loadFinanceEntries(): Promise<FinanceEntry[]> {
+  const list = await idbGetAll<FinanceEntry>(STORE_FINANCE, LS_FINANCE_KEY);
+  return list.sort((a, b) => b.dateIso.localeCompare(a.dateIso) || b.createdAt - a.createdAt);
+}
+export const saveFinanceEntry = (entry: FinanceEntry) =>
+  idbPut(STORE_FINANCE, entry, LS_FINANCE_KEY);
+export const removeFinanceEntry = (id: string) =>
+  idbDelete<FinanceEntry>(STORE_FINANCE, id, LS_FINANCE_KEY);
+
+export async function loadSmartVideos(): Promise<SmartVideoProject[]> {
+  const list = await idbGetAll<SmartVideoProject>(STORE_SMART_VIDEOS, LS_SMART_VIDEOS_KEY);
+  return list.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+export const saveSmartVideo = (video: SmartVideoProject) =>
+  idbPut(STORE_SMART_VIDEOS, video, LS_SMART_VIDEOS_KEY);
+export const removeSmartVideo = (id: string) =>
+  idbDelete<SmartVideoProject>(STORE_SMART_VIDEOS, id, LS_SMART_VIDEOS_KEY);
+
+export async function loadSaraMessages(): Promise<SaraChatMessage[]> {
+  const list = await idbGetAll<SaraChatMessage>(STORE_SARA_MESSAGES, LS_SARA_MESSAGES_KEY);
+  return list.sort((a, b) => a.createdAt - b.createdAt);
+}
+export const saveSaraMessage = (msg: SaraChatMessage) =>
+  idbPut(STORE_SARA_MESSAGES, msg, LS_SARA_MESSAGES_KEY);
+export const clearSaraMessages = async (): Promise<void> => {
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NOTEBOOK, "readwrite");
-      tx.objectStore(STORE_NOTEBOOK).put(item);
+      const tx = db.transaction(STORE_SARA_MESSAGES, "readwrite");
+      tx.objectStore(STORE_SARA_MESSAGES).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
   } catch {
-    const current = await loadNotebookItems();
-    const next = [item, ...current.filter((p) => p.id !== item.id)];
-    localStorage.setItem(LS_NOTEBOOK_KEY, JSON.stringify(next));
+    // ignore
+  }
+  localStorage.removeItem(LS_SARA_MESSAGES_KEY);
+};
+
+export function loadSaraMemory(): SaraMemoryProfile {
+  try {
+    const raw = localStorage.getItem(LS_SARA_MEMORY_KEY);
+    if (!raw) return DEFAULT_SARA_MEMORY;
+    return {
+      ...DEFAULT_SARA_MEMORY,
+      ...(JSON.parse(raw) as Partial<SaraMemoryProfile>),
+    };
+  } catch {
+    return DEFAULT_SARA_MEMORY;
   }
 }
 
-export async function removeNotebookItem(id: string): Promise<void> {
+export function saveSaraMemory(memory: SaraMemoryProfile): void {
   try {
-    const db = await openDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NOTEBOOK, "readwrite");
-      tx.objectStore(STORE_NOTEBOOK).delete(id);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
+    localStorage.setItem(LS_SARA_MEMORY_KEY, JSON.stringify(memory));
   } catch {
-    const current = await loadNotebookItems();
-    localStorage.setItem(
-      LS_NOTEBOOK_KEY,
-      JSON.stringify(current.filter((p) => p.id !== id))
-    );
+    // ignore
   }
 }
 
@@ -291,21 +293,35 @@ export async function clearAllStudioData(): Promise<void> {
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(
-        [STORE_PROFILES, STORE_CLIPS, STORE_PROJECTS, STORE_NOTEBOOK],
-        "readwrite"
-      );
-      tx.objectStore(STORE_PROFILES).clear();
-      tx.objectStore(STORE_CLIPS).clear();
-      tx.objectStore(STORE_PROJECTS).clear();
-      tx.objectStore(STORE_NOTEBOOK).clear();
+      const storeNames = [
+        STORE_PROFILES,
+        STORE_CLIPS,
+        STORE_PROJECTS,
+        STORE_NOTEBOOK,
+        STORE_AGENTS,
+        STORE_TASKS,
+        STORE_FINANCE,
+        STORE_SMART_VIDEOS,
+        STORE_SARA_MESSAGES,
+      ];
+      const tx = db.transaction(storeNames, "readwrite");
+      for (const s of storeNames) {
+        tx.objectStore(s).clear();
+      }
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
   } catch {
     // Ignore
   }
-  localStorage.removeItem(LS_PROFILES_KEY);
-  localStorage.removeItem(LS_PROJECTS_KEY);
-  localStorage.removeItem(LS_NOTEBOOK_KEY);
+  [
+    LS_PROFILES_KEY,
+    LS_PROJECTS_KEY,
+    LS_NOTEBOOK_KEY,
+    LS_AGENTS_KEY,
+    LS_TASKS_KEY,
+    LS_FINANCE_KEY,
+    LS_SMART_VIDEOS_KEY,
+    LS_SARA_MESSAGES_KEY,
+  ].forEach((k) => localStorage.removeItem(k));
 }
